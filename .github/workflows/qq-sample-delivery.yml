@@ -1,0 +1,54 @@
+name: QQ 样例日报送达测试
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qq-sample-delivery.yml']
+permissions:
+  actions: read
+jobs:
+  send:
+    if: github.run_attempt == '1' && github.event.head_commit.message == 'Send the verified 600519 sample to the configured QQ sender once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 下载已验证的样例
+        uses: actions/download-artifact@v5
+        with:
+          name: analysis-reports-1
+          run-id: 49130778746
+          github-token: ${{ github.token }}
+          path: sample
+      - name: 通过 QQ SMTP 自发自收
+        env:
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          import re
+          import smtplib
+          import ssl
+          from email.message import EmailMessage
+          from pathlib import Path
+
+          sender = os.environ['EMAIL_SENDER'].strip()
+          password = os.environ['EMAIL_PASSWORD'].strip()
+          if not re.fullmatch(r'[A-Za-z0-9._+-]+@qq\.com', sender, re.I) or not password:
+              raise SystemExit('Check QQ sender and SMTP authorization secret configuration')
+          report = Path('sample/reports/report_20261213.md').read_text(encoding='utf-8')
+          if '600519' not in report or '贵州茅台' not in report:
+              raise SystemExit('Sample report validation failed')
+          msg = EmailMessage()
+          msg['Subject'] = 'QQ 送达测试｜贵州茅台样例日报（2026-12-13）'
+          msg['From'] = msg['To'] = sender
+          msg.set_content(report)
+          try:
+              smtp = smtplib.SMTP_SSL('smtp.qq.com', 465, context=ssl.create_default_context(), timeout=30)
+              try:
+                  smtp.login(sender, password)
+                  smtp.send_message(msg, from_addr=sender, to_addrs=[sender])
+                  print('QQ SMTP accepted the sample for the single sender mailbox.')
+              finally:
+                  smtp.close()
+          except (OSError, smtplib.SMTPException) as exc:
+              raise SystemExit(f'QQ SMTP failure: {type(exc).__name__}, status {getattr(exc, "smtp_code", "unknown")}') from None
