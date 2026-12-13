@@ -1,58 +1,71 @@
-name: QQ 样例日报送达测试
+name: 私人日报邮件测试
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/qq-sample-delivery.yml']
 permissions:
-  actions: read
+  contents: read
 jobs:
   send:
-    if: github.run_attempt == '1' && github.event.head_commit.message == 'Test QQ self-delivery with the repository mail configuration'
+    if: github.run_attempt == '1' && github.event.head_commit.message == 'Send one private stock-list report to the same QQ mailbox'
     runs-on: ubuntu-latest
     environment: STOCK_LIST
-    timeout-minutes: 5
+    timeout-minutes: 45
     steps:
-      - name: 下载已验证的样例
-        uses: actions/download-artifact@v5
-        with:
-          name: analysis-reports-1
-          run-id: 49130778746
-          github-token: ${{ github.token }}
-          path: sample
-      - name: 通过 QQ SMTP 自发自收
-        env:
-          EMAIL_SENDER: ${{ vars.EMAIL_SENDER || secrets.EMAIL_SENDER }}
-          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+      - name: 检查私人配置
         shell: python
+        env:
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          import os
-          import re
-          import smtplib
-          import ssl
-          from email.message import EmailMessage
+          import os, re
+          missing = [k for k in ('STOCK_LIST','EMAIL_SENDER','EMAIL_PASSWORD','DEEPSEEK_API_KEY') if not os.environ[k].strip()]
+          if missing:
+              raise SystemExit('Missing Actions Secrets: ' + ', '.join(missing))
+          if not re.fullmatch(r'[A-Za-z0-9._+-]+@qq\.com', os.environ['EMAIL_SENDER'].strip(), re.I):
+              raise SystemExit('EMAIL_SENDER must be a single full QQ mailbox address')
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: 安装依赖
+        run: pip install -q -r requirements.txt
+      - name: 生成私人报告
+        env:
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set +x
+          ulimit -c 0
+          python main.py --stocks "$STOCK_LIST" --no-market-review --no-notify --force-run >/dev/null 2>&1
+      - name: 自发自收
+        shell: python
+        env:
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+        run: |
+          import os, ssl, smtplib
           from pathlib import Path
-
+          from email.message import EmailMessage
+          reports = list(Path('reports').glob('report_*.md'))
+          if len(reports) != 1 or not reports[0].stat().st_size:
+              raise SystemExit('No unique report available')
           sender = os.environ['EMAIL_SENDER'].strip()
-          password = os.environ['EMAIL_PASSWORD'].strip()
-          if not sender or not password:
-              missing = [name for name in ('EMAIL_SENDER', 'EMAIL_PASSWORD') if not os.environ[name].strip()]
-              raise SystemExit('Missing settings: ' + ', '.join(missing))
-          if not re.fullmatch(r'[A-Za-z0-9._+-]+@qq\.com', sender, re.I):
-              raise SystemExit('EMAIL_SENDER must contain a single QQ mailbox address')
-          report = Path('sample/reports/report_20261213.md').read_text(encoding='utf-8')
-          if '600519' not in report or '贵州茅台' not in report:
-              raise SystemExit('Sample report validation failed')
           msg = EmailMessage()
-          msg['Subject'] = 'QQ 送达测试｜贵州茅台样例日报（2026-12-13）'
+          msg['Subject'] = 'QQ 送达测试｜我的自选股日报'
           msg['From'] = msg['To'] = sender
-          msg.set_content(report)
+          msg.set_content(reports[0].read_text(encoding='utf-8'))
           try:
               smtp = smtplib.SMTP_SSL('smtp.qq.com', 465, context=ssl.create_default_context(), timeout=30)
               try:
-                  smtp.login(sender, password)
+                  smtp.login(sender, os.environ['EMAIL_PASSWORD'].strip())
                   smtp.send_message(msg, from_addr=sender, to_addrs=[sender])
-                  print('QQ SMTP accepted the sample for the single sender mailbox.')
+                  print('QQ SMTP accepted the private report for the sender mailbox.')
               finally:
                   smtp.close()
-          except (OSError, smtplib.SMTPException) as exc:
-              raise SystemExit(f'QQ SMTP failure: {type(exc).__name__}, status {getattr(exc, "smtp_code", "unknown")}') from None
+          except Exception as exc:
+              raise SystemExit('SMTP failure: ' + type(exc).__name__) from None
