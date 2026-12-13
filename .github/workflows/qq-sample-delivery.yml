@@ -1,13 +1,12 @@
-name: 私人日报邮件测试
+name: 交易日私人自选股日报
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/qq-sample-delivery.yml']
+  schedule:
+    - cron: '30 8 * * 1-5'  # 16:30 Asia/Shanghai
 permissions:
   contents: read
 jobs:
   send:
-    if: github.run_attempt == '1' && github.event.head_commit.message == 'Test corrected private QQ delivery settings once'
+    if: github.event_name == 'schedule' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     environment: STOCK_LIST
     timeout-minutes: 45
@@ -34,7 +33,25 @@ jobs:
           python-version: '3.11'
       - name: 安装依赖
         run: pip install -q -r requirements.txt
+      - name: 核对上交所交易日
+        id: calendar
+        shell: python
+        run: |
+          import os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import exchange_calendars as xcals
+
+          today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+          calendar = xcals.get_calendar("XSHG")
+          if not calendar.first_session.date() <= today <= calendar.last_session.date():
+              raise SystemExit("XSHG calendar does not cover the current date")
+          is_open = calendar.is_session(today.isoformat())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"open={str(is_open).lower()}", file=output)
+          print(f"XSHG {today}: {'trading day' if is_open else 'closed'}")
       - name: 生成私人报告
+        if: steps.calendar.outputs.open == 'true'
         env:
           STOCK_LIST: ${{ secrets.STOCK_LIST }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -43,6 +60,7 @@ jobs:
           ulimit -c 0
           python main.py --stocks "$STOCK_LIST" --no-market-review --no-notify --force-run >/dev/null 2>&1
       - name: 自发自收
+        if: steps.calendar.outputs.open == 'true'
         shell: python
         env:
           EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
@@ -56,7 +74,7 @@ jobs:
               raise SystemExit('No unique report available')
           sender = os.environ['EMAIL_SENDER'].strip()
           msg = EmailMessage()
-          msg['Subject'] = 'QQ 送达测试｜我的自选股日报'
+          msg['Subject'] = '我的自选股日报'
           msg['From'] = msg['To'] = sender
           msg.set_content(reports[0].read_text(encoding='utf-8'))
           try:
