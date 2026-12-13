@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   send:
-    if: github.run_attempt == '1' && github.event.head_commit.message == 'Send one private stock-list report to the same QQ mailbox'
+    if: github.run_attempt == '1' && github.event.head_commit.message == 'Test corrected private QQ delivery settings once'
     runs-on: ubuntu-latest
     environment: STOCK_LIST
     timeout-minutes: 45
