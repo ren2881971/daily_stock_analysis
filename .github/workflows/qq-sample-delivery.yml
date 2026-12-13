@@ -7,8 +7,9 @@ permissions:
   actions: read
 jobs:
   send:
-    if: github.run_attempt == '1' && github.event.head_commit.message == 'Send the verified 600519 sample to the configured QQ sender once'
+    if: github.run_attempt == '1' && github.event.head_commit.message == 'Test QQ self-delivery with the repository mail configuration'
     runs-on: ubuntu-latest
+    environment: STOCK_LIST
     timeout-minutes: 5
     steps:
       - name: 下载已验证的样例
@@ -20,7 +21,7 @@ jobs:
           path: sample
       - name: 通过 QQ SMTP 自发自收
         env:
-          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_SENDER: ${{ vars.EMAIL_SENDER || secrets.EMAIL_SENDER }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         shell: python
         run: |
@@ -33,8 +34,11 @@ jobs:
 
           sender = os.environ['EMAIL_SENDER'].strip()
           password = os.environ['EMAIL_PASSWORD'].strip()
-          if not re.fullmatch(r'[A-Za-z0-9._+-]+@qq\.com', sender, re.I) or not password:
-              raise SystemExit('Check QQ sender and SMTP authorization secret configuration')
+          if not sender or not password:
+              missing = [name for name in ('EMAIL_SENDER', 'EMAIL_PASSWORD') if not os.environ[name].strip()]
+              raise SystemExit('Missing settings: ' + ', '.join(missing))
+          if not re.fullmatch(r'[A-Za-z0-9._+-]+@qq\.com', sender, re.I):
+              raise SystemExit('EMAIL_SENDER must contain a single QQ mailbox address')
           report = Path('sample/reports/report_20261213.md').read_text(encoding='utf-8')
           if '600519' not in report or '贵州茅台' not in report:
               raise SystemExit('Sample report validation failed')
